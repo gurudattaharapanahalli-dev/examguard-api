@@ -29,6 +29,7 @@ async function initDB() {
   const adminEmail = (process.env.ADMIN_EMAIL || "admin@examguard.com").trim().toLowerCase();
   const adminPassword = process.env.ADMIN_PASSWORD || "ExamGuard@2026";
 
+  // 1. Run DDL table creation queries (no parameters)
   await pool.query(`
     CREATE TABLE IF NOT EXISTS tenants (
       api_key TEXT PRIMARY KEY,
@@ -61,13 +62,17 @@ async function initDB() {
       snapshot TEXT,
       timestamp TIMESTAMPTZ DEFAULT NOW()
     );
+  `);
 
-    INSERT INTO tenants (api_key, name, credits_remaining, admin_email, admin_password)
-    VALUES ('pk_live_demo_12345', 'Acme EdTech', 500, $1, $2)
-    ON CONFLICT (api_key) DO UPDATE
-    SET admin_email = EXCLUDED.admin_email,
-        admin_password = EXCLUDED.admin_password;
-  `, [adminEmail, adminPassword]);
+  // 2. Run parameterized INSERT separately (single statement)
+  await pool.query(
+    `INSERT INTO tenants (api_key, name, credits_remaining, admin_email, admin_password)
+     VALUES ('pk_live_demo_12345', 'Acme EdTech', 500, $1, $2)
+     ON CONFLICT (api_key) DO UPDATE
+     SET admin_email = EXCLUDED.admin_email,
+         admin_password = EXCLUDED.admin_password`,
+    [adminEmail, adminPassword]
+  );
 
   console.log("PostgreSQL tables verified & admin credentials synced.");
 }
