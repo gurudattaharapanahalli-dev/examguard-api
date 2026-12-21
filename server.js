@@ -36,7 +36,7 @@ async function initDB() {
       credits_remaining INTEGER NOT NULL DEFAULT 500
     );
 
-    ALTER TABLE tenants ADD COLUMN IF NOT EXISTS admin_email TEXT UNIQUE;
+    ALTER TABLE tenants ADD COLUMN IF NOT EXISTS admin_email TEXT;
     ALTER TABLE tenants ADD COLUMN IF NOT EXISTS admin_password TEXT;
     ALTER TABLE tenants ADD COLUMN IF NOT EXISTS admin_token TEXT;
 
@@ -72,7 +72,6 @@ async function initDB() {
   console.log("PostgreSQL tables verified & admin credentials synced.");
 }
 
-// Middleware 1: Validate SDK API Key (for exam sessions)
 async function authenticateTenant(req, res, next) {
   try {
     const apiKey = req.headers["x-api-key"];
@@ -91,7 +90,6 @@ async function authenticateTenant(req, res, next) {
   }
 }
 
-// Middleware 2: Validate Admin Bearer Token (for Admin Dashboard)
 async function authenticateAdmin(req, res, next) {
   try {
     const authHeader = req.headers["authorization"] || "";
@@ -111,7 +109,6 @@ async function authenticateAdmin(req, res, next) {
 
 app.get("/", (req, res) => res.json({ status: "ExamGuard PostgreSQL API Live" }));
 
-// Admin Login Endpoint
 app.post("/v1/admin/login", async (req, res) => {
   try {
     const email = (req.body.email || "").trim().toLowerCase();
@@ -139,13 +136,11 @@ app.post("/v1/admin/login", async (req, res) => {
   }
 });
 
-// Admin Logout Endpoint
 app.post("/v1/admin/logout", authenticateAdmin, async (req, res) => {
   await pool.query("UPDATE tenants SET admin_token = NULL WHERE api_key = $1", [req.apiKey]);
   res.json({ ok: true });
 });
 
-// 1. Create a Proctoring Session
 app.post("/v1/sessions", authenticateTenant, async (req, res) => {
   try {
     const { candidateName, candidateEmail, examId } = req.body;
@@ -172,7 +167,6 @@ app.post("/v1/sessions", authenticateTenant, async (req, res) => {
   }
 });
 
-// 2. Ingest Violation Event + Snapshot
 app.post("/v1/sessions/:sessionId/events", async (req, res) => {
   try {
     const { sessionId } = req.params;
@@ -199,7 +193,6 @@ app.post("/v1/sessions/:sessionId/events", async (req, res) => {
   }
 });
 
-// 3. Complete Session
 app.post("/v1/sessions/:sessionId/complete", async (req, res) => {
   try {
     const { sessionId } = req.params;
@@ -216,7 +209,6 @@ app.post("/v1/sessions/:sessionId/complete", async (req, res) => {
   }
 });
 
-// 4. Protected Admin Report Endpoint
 app.get("/v1/admin/sessions", authenticateAdmin, async (req, res) => {
   try {
     const sessionsRes = await pool.query(
