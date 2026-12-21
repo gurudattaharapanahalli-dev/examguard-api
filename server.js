@@ -7,7 +7,6 @@ const app = express();
 app.use(cors());
 app.use(express.json({ limit: "5mb" }));
 
-// Connect to Neon PostgreSQL using Render's DATABASE_URL environment variable
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false }
@@ -20,19 +19,26 @@ const PENALTIES = {
   NO_FACE_DETECTED: 8,
   LOOKING_AWAY_FROM_SCREEN: 5,
   PHONE_DETECTED: 30,
+  VOICE_DETECTED: 10,
   DEVTOOLS_SHORTCUT_ATTEMPT: 20,
   MULTIPLE_MONITORS_DETECTED: 15,
   AI_PASTE_BURST: 15
 };
 
-// Auto-create database tables & seed demo tenant on startup
 async function initDB() {
+  const adminEmail = (process.env.ADMIN_EMAIL || "admin@examguard.com").trim().toLowerCase();
+  const adminPassword = process.env.ADMIN_PASSWORD || "ExamGuard@2026";
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS tenants (
       api_key TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       credits_remaining INTEGER NOT NULL DEFAULT 500
     );
+
+    ALTER TABLE tenants ADD COLUMN IF NOT EXISTS admin_email TEXT UNIQUE;
+    ALTER TABLE tenants ADD COLUMN IF NOT EXISTS admin_password TEXT;
+    ALTER TABLE tenants ADD COLUMN IF NOT EXISTS admin_token TEXT;
 
     CREATE TABLE IF NOT EXISTS sessions (
       session_id TEXT PRIMARY KEY,
@@ -56,14 +62,17 @@ async function initDB() {
       timestamp TIMESTAMPTZ DEFAULT NOW()
     );
 
-    INSERT INTO tenants (api_key, name, credits_remaining)
-    VALUES ('pk_live_demo_12345', 'Acme EdTech', 500)
-    ON CONFLICT (api_key) DO NOTHING;
-  `);
-  console.log("PostgreSQL tables verified & demo tenant ready.");
+    INSERT INTO tenants (api_key, name, credits_remaining, admin_email, admin_password)
+    VALUES ('pk_live_demo_12345', 'Acme EdTech', 500, $1, $2)
+    ON CONFLICT (api_key) DO UPDATE
+    SET admin_email = EXCLUDED.admin_email,
+        admin_password = EXCLUDED.admin_password;
+  `, [adminEmail, adminPassword]);
+
+  console.log("PostgreSQL tables verified & admin credentials synced.");
 }
 
-// Middleware: Validate Customer API Key from PostgreSQL
+// Middleware 1: Validate SDK API Key (for exam sessions)
 async function authenticateTenant(req, res, next) {
   try {
     const apiKey = req.headers["x-api-key"];
@@ -78,15 +87,65 @@ async function authenticateTenant(req, res, next) {
     req.apiKey = apiKey;
     next();
   } catch (err) {
-    console.error("Auth DB error:", err);
     res.status(500).json({ error: "Database connection error" });
   }
 }
 
-// Health check route
+// Middleware 2: Validate Admin Bearer Token (for Admin Dashboard)
+async function authenticateAdmin(req, res, next) {
+  try {
+    const authHeader = req.headers["authorization"] || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+    if (!token) return res.status(401).json({ error: "Unauthorized: Please log in" });
+
+    const { rows } = await pool.query("SELECT * FROM tenants WHERE admin_token = $1", [token]);
+    if (rows.length === 0) return res.status(401).json({ error: "Session expired: Please log in again" });
+
+    req.tenant = rows[0];
+    req.apiKey = rows[0].api_key;
+    next();
+  } catch (err) {
+    res.status(500).json({ error: "Auth check failed" });
+  }
+}
+
 app.get("/", (req, res) => res.json({ status: "ExamGuard PostgreSQL API Live" }));
 
-// 1. Create a Proctoring Session & Deduct 1 Credit
+// Admin Login Endpoint
+app.post("/v1/admin/login", async (req, res) => {
+  try {
+    const email = (req.body.email || "").trim().toLowerCase();
+    const password = req.body.password || "";
+
+    const { rows } = await pool.query(
+      "SELECT * FROM tenants WHERE admin_email = $1 AND admin_password = $2",
+      [email, password]
+    );
+
+    if (rows.length === 0) {
+      return res.status(401).json({ error: "Invalid admin email or password" });
+    }
+
+    const token = "adm_" + uuidv4().replace(/-/g, "");
+    await pool.query("UPDATE tenants SET admin_token = $1 WHERE api_key = $2", [token, rows[0].api_key]);
+
+    res.json({
+      token,
+      tenant: rows[0].name,
+      credits: rows[0].credits_remaining
+    });
+  } catch (err) {
+    res.status(500).json({ error: "Login failed" });
+  }
+});
+
+// Admin Logout Endpoint
+app.post("/v1/admin/logout", authenticateAdmin, async (req, res) => {
+  await pool.query("UPDATE tenants SET admin_token = NULL WHERE api_key = $1", [req.apiKey]);
+  res.json({ ok: true });
+});
+
+// 1. Create a Proctoring Session
 app.post("/v1/sessions", authenticateTenant, async (req, res) => {
   try {
     const { candidateName, candidateEmail, examId } = req.body;
@@ -109,7 +168,6 @@ app.post("/v1/sessions", authenticateTenant, async (req, res) => {
       creditsRemaining: creditRes.rows[0].credits_remaining
     });
   } catch (err) {
-    console.error("Create session error:", err);
     res.status(500).json({ error: "Failed to create session" });
   }
 });
@@ -126,9 +184,7 @@ app.post("/v1/sessions/:sessionId/events", async (req, res) => {
       [penalty, sessionId]
     );
 
-    if (sessionRes.rows.length === 0) {
-      return res.status(404).json({ error: "Session not found" });
-    }
+    if (sessionRes.rows.length === 0) return res.status(404).json({ error: "Session not found" });
 
     const eventId = uuidv4().slice(0, 8);
     await pool.query(
@@ -139,7 +195,6 @@ app.post("/v1/sessions/:sessionId/events", async (req, res) => {
 
     res.json({ ok: true, updatedTrustScore: sessionRes.rows[0].trust_score });
   } catch (err) {
-    console.error("Event ingest error:", err);
     res.status(500).json({ error: "Failed to record event" });
   }
 });
@@ -157,13 +212,12 @@ app.post("/v1/sessions/:sessionId/complete", async (req, res) => {
     if (rows.length === 0) return res.status(404).json({ error: "Session not found" });
     res.json({ sessionId: rows[0].session_id, finalTrustScore: rows[0].trust_score });
   } catch (err) {
-    console.error("Complete session error:", err);
     res.status(500).json({ error: "Failed to complete session" });
   }
 });
 
-// 4. Fetch Admin Report for a Tenant
-app.get("/v1/admin/sessions", authenticateTenant, async (req, res) => {
+// 4. Protected Admin Report Endpoint
+app.get("/v1/admin/sessions", authenticateAdmin, async (req, res) => {
   try {
     const sessionsRes = await pool.query(
       "SELECT * FROM sessions WHERE tenant_key = $1 ORDER BY started_at ASC",
@@ -208,7 +262,6 @@ app.get("/v1/admin/sessions", authenticateTenant, async (req, res) => {
       sessions: formattedSessions
     });
   } catch (err) {
-    console.error("Admin fetch error:", err);
     res.status(500).json({ error: "Failed to load sessions" });
   }
 });
@@ -216,7 +269,7 @@ app.get("/v1/admin/sessions", authenticateTenant, async (req, res) => {
 const PORT = process.env.PORT || 8000;
 initDB()
   .then(() => {
-    app.listen(PORT, () => console.log(`ExamGuard Commercial API (PostgreSQL) running on port ${PORT}`));
+    app.listen(PORT, () => console.log(`ExamGuard Commercial API (Auth + PostgreSQL) running on port ${PORT}`));
   })
   .catch((err) => {
     console.error("Failed to initialize database:", err);
