@@ -96,7 +96,8 @@ app.post("/v1/sessions", authenticateTenant, async (req, res) => {
       "INSERT INTO sessions (session_id, tenant_key, candidate_name, candidate_email, exam_id, status, trust_score) VALUES ($1, $2, $3, $4, $5, 'IN_PROGRESS', 100)",
       [sessionId, req.apiKey, candidateName || "Candidate", candidateEmail || "", examId || "EXAM-01"]
     );
-    res.json({ sessionId, trustScore: 100, creditsRemaining: creditRes.rows[0].credits_remaining });
+    const activeRules = buildTenantRules(req.tenant.proctor_rules);
+    res.json({ sessionId, trustScore: 100, creditsRemaining: creditRes.rows[0].credits_remaining, rules: activeRules });
   } catch (err) { res.status(500).json({ error: "Failed to create session" }); }
 });
 
