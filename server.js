@@ -105,9 +105,23 @@ app.post("/v1/sessions/:sessionId/events", async (req, res) => {
   try {
     const { sessionId } = req.params;
     const { eventType, metadata, snapshotBase64 } = req.body;
-    const penalty = PENALTIES[eventType] || 5;
-    const sessionRes = await pool.query("UPDATE sessions SET trust_score = GREATEST(0, trust_score - $1) WHERE session_id = $2 RETURNING trust_score, status", [penalty, sessionId]);
-    if (!sessionRes.rows[0]) return res.status(404).json({ error: "Session not found" });
+
+    const tenantRes = await pool.query(
+      "SELECT t.proctor_rules FROM sessions s JOIN tenants t ON s.tenant_key = t.api_key WHERE s.session_id = $1",
+      [sessionId]
+    );
+    if (!tenantRes.rows[0]) return res.status(404).json({ error: "Session not found" });
+
+    const rules = buildTenantRules(tenantRes.rows[0].proctor_rules);
+    const rule = rules[eventType] || { enabled: true, penalty: PENALTIES[eventType] || 5 };
+    if (!rule.enabled) return res.json({ ok: true, ignored: true });
+
+    const penalty = Number(rule.penalty) || 0;
+    const sessionRes = await pool.query(
+      "UPDATE sessions SET trust_score = GREATEST(0, trust_score - $1) WHERE session_id = $2 RETURNING trust_score, status",
+      [penalty, sessionId]
+    );
+
     await pool.query(
       "INSERT INTO events (id, session_id, event_type, penalty, metadata, snapshot) VALUES ($1, $2, $3, $4, $5, $6)",
       [uuidv4().slice(0, 8), sessionId, eventType, penalty, JSON.stringify(metadata || {}), snapshotBase64 || null]
@@ -115,6 +129,7 @@ app.post("/v1/sessions/:sessionId/events", async (req, res) => {
     res.json({ ok: true, updatedTrustScore: sessionRes.rows[0].trust_score, terminated: sessionRes.rows[0].status === "TERMINATED" });
   } catch (err) { res.status(500).json({ error: "Failed to record event" }); }
 });
+
 
 app.post("/v1/sessions/:sessionId/complete", async (req, res) => {
   try {
