@@ -122,6 +122,14 @@ app.post("/v1/sessions/:sessionId/complete", async (req, res) => {
   } catch (err) { res.status(500).json({ error: "Failed to complete session" }); }
 });
 
+app.get("/v1/sessions/:sessionId/status", async (req, res) => {
+  try {
+    const { rows } = await pool.query("SELECT status, reviewer_note FROM sessions WHERE session_id = $1", [req.params.sessionId]);
+    if (!rows[0]) return res.status(404).json({ error: "Not found" });
+    res.json({ terminated: rows[0].status === "TERMINATED", note: rows[0].reviewer_note || "" });
+  } catch (err) { res.status(500).json({ error: "Status check failed" }); }
+});
+
 app.get("/v1/admin/sessions", authenticateAdmin, async (req, res) => {
   try {
     const sessionsRes = await pool.query("SELECT * FROM sessions WHERE tenant_key = $1 ORDER BY started_at ASC", [req.apiKey]);
