@@ -200,5 +200,30 @@ if (!rowCount) return res.status(404).json({ error: "Session not found" });
 res.json({ ok: true });
 } catch (err) { res.status(500).json({ error: "Failed to delete session" }); }
 });
+
+function buildTenantRules(savedRules) {
+  const merged = {};
+  for (const [key, defaultPts] of Object.entries(PENALTIES)) {
+    const custom = savedRules && savedRules[key];
+    merged[key] = {
+      enabled: custom && typeof custom.enabled === "boolean" ? custom.enabled : true,
+      penalty: custom && custom.penalty !== undefined ? Number(custom.penalty) : defaultPts
+    };
+  }
+  return merged;
+}
+
+app.get("/v1/admin/rules", authenticateAdmin, (req, res) => {
+  res.json({ rules: buildTenantRules(req.tenant.proctor_rules) });
+});
+
+app.put("/v1/admin/rules", authenticateAdmin, async (req, res) => {
+  try {
+    const rules = buildTenantRules(req.body.rules);
+    await pool.query("UPDATE tenants SET proctor_rules = $1 WHERE api_key = $2", [JSON.stringify(rules), req.apiKey]);
+    res.json({ ok: true, rules });
+  } catch (err) { res.status(500).json({ error: "Failed to save rules" }); }
+});
+
 const PORT = process.env.PORT || 8000;
 initDB().then(() => app.listen(PORT, () => console.log(`ExamGuard API running on port ${PORT}`))).catch(err => { console.error(err); process.exit(1); });
