@@ -23,6 +23,7 @@ async function initDB() {
     ALTER TABLE tenants ADD COLUMN IF NOT EXISTS admin_email TEXT;
     ALTER TABLE tenants ADD COLUMN IF NOT EXISTS admin_password TEXT;
     ALTER TABLE tenants ADD COLUMN IF NOT EXISTS admin_token TEXT;
+    ALTER TABLE tenants ADD COLUMN IF NOT EXISTS proctor_rules JSONB DEFAULT NULL;
     CREATE TABLE IF NOT EXISTS sessions (
       session_id TEXT PRIMARY KEY, tenant_key TEXT REFERENCES tenants(api_key),
       candidate_name TEXT, candidate_email TEXT, exam_id TEXT,
